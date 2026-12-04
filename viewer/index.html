@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>雨夜便利店 · 微缩模型</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#080b13;}
+  canvas{display:block;}
+  #app{position:fixed;inset:0;}
+  #bg{position:fixed;inset:0;background:
+     radial-gradient(circle at 50% 42%, #16203a 0%, #0c1120 45%, #06080e 100%);}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="app"></div>
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three.module.js",
+    "three/addons/": "./vendor/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const app = document.getElementById('app');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0e18);
+scene.fog = new THREE.FogExp2(0x0a0e18, 0.0016);
+
+const camera = new THREE.PerspectiveCamera(32, innerWidth/innerHeight, 0.5, 400);
+camera.position.set(-24, 19.5, 24);
+{
+  const q0 = new URLSearchParams(location.search);
+  if (q0.has('cam')) { const v = q0.get('cam').split(',').map(Number); camera.position.set(v[0], v[1], v[2]); }
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+app.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 2.2, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 14;
+controls.maxDistance = 90;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.autoRotate = false;
+controls.autoRotateSpeed = 0.28;
+
+// 灯光
+scene.add(new THREE.AmbientLight(0xc8d6ee, 1.65));
+const hemi = new THREE.HemisphereLight(0x9fbbec, 0x2a3244, 0.75);
+scene.add(hemi);
+const key = new THREE.DirectionalLight(0xd6e4ff, 2.7);
+key.position.set(-18, 26, -14);
+scene.add(key);
+const warm = new THREE.PointLight(0xffc987, 55, 26, 2);
+warm.position.set(2.4, 3.0, -3.2);
+scene.add(warm);
+const warm2 = new THREE.PointLight(0xffd9a8, 30, 16, 2);
+warm2.position.set(-1.5, 2.2, -2.0);
+scene.add(warm2);
+
+// 后期
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.18, 0.45, 1.0);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+let mixer = null, clip = null, model = null;
+
+new GLTFLoader().load('./konbini.glb', (gltf) => {
+  model = gltf.scene;
+  model.rotation.y = 0;
+  const Q = new URLSearchParams(location.search);
+  if (Q.has('flat')) {
+    model.traverse((o) => {
+      if (o.isMesh) {
+        const src = o.material;
+        const m = new THREE.MeshBasicMaterial({ color: src.color ? src.color.clone() : new THREE.Color(0x888888) });
+        if (src.transparent) { m.transparent = true; m.opacity = src.opacity; }
+        o.material = m;
+      }
+    });
+  }
+  scene.add(model);
+  if (gltf.animations && gltf.animations.length) {
+    mixer = new THREE.AnimationMixer(model);
+    gltf.animations.forEach((c) => {
+      const a = mixer.clipAction(c);
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = true;
+      a.play();
+    });
+    mixer.update(0.001);
+    const q = new URLSearchParams(location.search);
+    if (q.has('frame')) {
+      const dur = Math.max.apply(null, gltf.animations.map(c => c.duration));
+      mixer.setTime(Math.min(dur, parseFloat(q.get('frame')) / 24));
+    }
+  }
+}, undefined, (e) => {
+  console.error(e);
+  document.body.insertAdjacentHTML('beforeend',
+    '<div style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);color:#8fa3c8;font:14px/1.6 system-ui">模型加载失败，请确认 konbini.glb 与 viewer 在同一目录层级</div>');
+});
+
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && mixer) {
+    mixer.stopAllAction();
+    mixer._actions.forEach(a => { a.reset(); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.play(); });
+  }
+});
+
+let interacted = false;
+renderer.domElement.addEventListener('pointerdown', () => { if (!interacted) { interacted = true; controls.autoRotate = false; } });
+renderer.domElement.addEventListener('wheel', () => { if (!interacted) { interacted = true; controls.autoRotate = false; } }, { passive:true });
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+const RAW = new URLSearchParams(location.search).has('raw');
+const clock = new THREE.Clock();
+function tick(){
+  const dt = clock.getDelta();
+  if (mixer) mixer.update(dt);
+  controls.update();
+  if (RAW) { renderer.render(scene, camera); } else { composer.render(); }
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
